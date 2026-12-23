@@ -1,0 +1,15 @@
+.git/
+.gitignore
+.venv/
+venv/
+data/
+logs/
+dbt/**/target/
+dbt/**/logs/
+dbt/**/dbt_packages/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.ruff_cache/
+.env
+.DS_Store
