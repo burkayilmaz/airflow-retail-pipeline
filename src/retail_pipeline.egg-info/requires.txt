@@ -1,9 +1,0 @@
-requests<3,>=2.32
-duckdb<2,>=1.2
-dbt-duckdb<2,>=1.9
-python-dotenv<2,>=1.0
-
-[dev]
-pytest<9,>=8.0
-responses<1,>=0.25
-ruff<1,>=0.9
