@@ -1,0 +1,13 @@
+LICENSE
+README.md
+pyproject.toml
+src/retail_pipeline/__init__.py
+src/retail_pipeline/config.py
+src/retail_pipeline/extract.py
+src/retail_pipeline.egg-info/PKG-INFO
+src/retail_pipeline.egg-info/SOURCES.txt
+src/retail_pipeline.egg-info/dependency_links.txt
+src/retail_pipeline.egg-info/entry_points.txt
+src/retail_pipeline.egg-info/requires.txt
+src/retail_pipeline.egg-info/top_level.txt
+tests/test_extract.py
