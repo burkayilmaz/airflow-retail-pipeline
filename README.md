@@ -1,63 +1,213 @@
 # airflow-retail-pipeline
 
-End-to-end retail analytics pipeline that ingests a public product & cart API into a local
-data lake, loads it into a DuckDB warehouse, transforms it with dbt, and orchestrates
-everything with Apache Airflow.
+[![CI](https://github.com/burkayilmaz/airflow-retail-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/burkayilmaz/airflow-retail-pipeline/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
+![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-2.10-017CEE?logo=apacheairflow&logoColor=white)
+![dbt](https://img.shields.io/badge/dbt-1.x-FF694B?logo=dbt&logoColor=white)
+![DuckDB](https://img.shields.io/badge/DuckDB-1.x-FFF000?logo=duckdb&logoColor=black)
+![License](https://img.shields.io/badge/License-MIT-green)
 
-> 🚧 Project is under active development. Pipeline stages are being added incrementally.
+End-to-end retail analytics pipeline that ingests a public product & cart API into dated
+raw JSON snapshots, loads them into a DuckDB warehouse, transforms them with dbt and runs
+daily on Apache Airflow — fully reproducible with free, local tools.
 
-## Problem
+## Why this project
 
-A retail business needs reliable daily answers to questions such as:
+A retail business needs reliable answers to questions like:
 
-- Which product categories drive revenue and margin?
-- Which products are overstocked relative to demand?
-- How do discounts affect basket value?
-- Is the product catalog / inventory changing over time?
+- Which categories and products drive revenue, and how much discounting is eroding it?
+- Which items are low on stock relative to catalog size and sales?
+- How are baskets distributed (single-item vs. large baskets)?
+- How does the product catalog and inventory change day over day?
 
-This project builds the data pipeline behind those answers, using only free and local tools
-so anyone can reproduce it.
+This pipeline builds and tests the data behind those answers. It is intentionally small enough
+to run on a laptop, but follows patterns used in production: partitioned snapshots, idempotent
+loads, orchestration with retries, layered dbt models and automated data-quality tests.
 
-## Data source
+## Architecture
 
-[`dummyjson.com`](https://dummyjson.com) — public demo API exposing **products** and **carts**
-(no API key required). Each run stores a timestamped raw snapshot, so the warehouse can
-track catalog and inventory changes over time.
+```mermaid
+flowchart LR
+    API["DummyJSON API<br/>/products + /carts"] -->|"Python extractor<br/>retry + validation<br/>atomic writes"| RAW[("Raw JSON lake<br/>data/raw/ingestion_date=YYYY-MM-DD/")]
+    RAW -->|"idempotent loader<br/>delete + insert per date"| DB[("DuckDB<br/>raw.*_snapshots")]
+    DB --> STG["dbt staging views<br/>latest snapshot per entity"]
+    STG --> MARTS["dbt marts<br/>dimensions, facts, aggregates"]
+    subgraph AIRFLOW["Apache Airflow · daily DAG"]
+        E["extract_snapshot"] --> L["load_duckdb"] --> T["dbt_build"]
+    end
+    AIRFLOW -. orchestrates .-> RAW
+```
+
+Detailed flow, schema and failure-handling notes: [`docs/architecture.md`](docs/architecture.md).
 
 ## Stack
 
-| Layer | Tool |
-|---|---|
-| Ingestion | Python, `requests` |
-| Storage | Local data lake (`data/raw`) + DuckDB warehouse |
-| Transformation | dbt (`dbt-duckdb`) |
-| Orchestration | Apache Airflow (Docker Compose, LocalExecutor + Postgres metadata DB) |
-| Testing | pytest, dbt tests, GitHub Actions |
+| Layer | Tool | Role |
+|---|---|---|
+| Ingestion | Python 3.11+, `requests` | Fetch products & carts, validate payloads, write dated raw snapshots with retries |
+| Storage | Local JSON lake + DuckDB | Dated raw partitions + columnar analytical warehouse (zero external services) |
+| Transformation | dbt (`dbt-duckdb`) | Staging views and tested mart tables (dims, facts, aggregates) |
+| Orchestration | Apache Airflow 2.10 | Daily DAG with retries, task isolation and XCom summaries |
+| Metadata DB | PostgreSQL 16 (Docker) | Airflow metadata database |
+| Quality | pytest, dbt data tests, Ruff | 23 pytest tests, 40 dbt tests (37 generic + 3 singular), Ruff lint |
+| CI | GitHub Actions | Lint + full test suite on Python 3.11 and 3.12 |
 
-## Planned architecture
+**Data source:** [`dummyjson.com`](https://dummyjson.com) — free public demo API (no API key).
+A live run in December 2026 returned **194 products**, **208 carts** and **800 cart line items**
+across 24 categories.
 
+## Data model
+
+| Schema | Table / model | Grain | Description |
+|---|---|---|---|
+| `raw` | `products_snapshots` | product × ingestion date | Raw product attributes from the API |
+| `raw` | `carts_snapshots` | cart × ingestion date | Cart totals and quantities |
+| `raw` | `cart_items_snapshots` | cart line × ingestion date | Nested cart products flattened |
+| `staging` | `stg_products` | one row per product | Latest snapshot, cleaned fields, stock status, net price |
+| `staging` | `stg_carts` | one row per cart | Latest snapshot, discount amount |
+| `staging` | `stg_cart_items` | one row per cart line | Latest snapshot of nested items |
+| `marts` | `dim_products` | one row per product | Product dimension with rating, stock health, inventory value |
+| `marts` | `fct_cart_items` | one row per cart line | Fact table enriched with product category and title |
+| `marts` | `mart_product_performance` | one row per product | Units, revenue, discount, overall & category revenue rank |
+| `marts` | `mart_category_performance` | one row per category | Catalog, inventory and revenue metrics per category |
+| `marts` | `mart_cart_summary` | one row per cart | Basket totals, discount rate, basket-size band |
+
+### Sample results (live run)
+
+Top 5 categories by net revenue:
+
+| category | units_sold | gross_revenue | net_revenue | discount_rate |
+|---|---:|---:|---:|---:|
+| vehicle | 60 | 1,875,999.40 | 1,682,064.05 | 10.3% |
+| motorcycle | 84 | 669,999.16 | 609,460.61 | 9.0% |
+| mens-watches | 72 | 644,849.28 | 593,063.86 | 8.0% |
+| womens-watches | 45 | 282,859.55 | 249,189.51 | 11.9% |
+| laptops | 56 | 91,899.44 | 85,006.24 | 7.5% |
+
+Inventory health split: **153 Healthy**, **37 Low Stock** (< 20 units), **4 Out of Stock**.
+
+## Quick start
+
+### Option A — Local pipeline (no Docker, no Airflow)
+
+Requirements: Python 3.11+.
+
+```bash
+make setup                          # create .venv, install package + dev deps
+.venv/bin/retail-pipeline run       # extract -> load -> dbt build for today (UTC)
+# or for a specific date:
+.venv/bin/retail-pipeline run --date 2026-12-23
 ```
-DummyJSON API ──▶ Python extractor ──▶ data/raw/ingestion_date=YYYY-MM-DD/*.json
-                                              │
-                                              ▼
-                                    DuckDB raw schema
-                                              │
-                                              ▼
-                                   dbt staging ──▶ dbt marts
-                                              │
-                                              ▼
-                                   Airflow DAG (daily) + CI tests
+
+Inspect the result:
+
+```bash
+.venv/bin/python - <<'PY'
+import duckdb
+con = duckdb.connect("data/warehouse/retail.duckdb", read_only=True)
+print(con.execute("""
+    select category, units_sold, net_revenue
+    from marts.mart_category_performance
+    order by net_revenue desc
+    limit 5
+""").fetchall())
+PY
 ```
 
-## Roadmap
+Other CLI commands: `retail-pipeline extract --date ...`, `retail-pipeline load --date ...`,
+`retail-pipeline dbt build`, `retail-pipeline dbt test`.
 
-- [ ] Project scaffold, tooling and docs
-- [ ] Idempotent API extractor with raw snapshot storage
-- [ ] DuckDB loader (raw schema, keyed by ingestion date)
-- [ ] dbt staging & mart models with schema tests
-- [ ] Airflow DAG + Docker Compose environment
-- [ ] Unit tests + GitHub Actions CI
-- [ ] Dashboard / example queries (later)
+### Option B — Airflow (Docker Compose)
+
+Requirements: Docker Desktop / Docker Engine with Compose v2.
+
+```bash
+cp .env.example .env                # optional: change local Airflow admin credentials
+docker compose up -d --build        # starts postgres, airflow-init, scheduler, webserver
+```
+
+Open **http://localhost:8080** (default login `admin` / `admin`), unpause
+`retail_analytics_pipeline` and trigger it. Or do it from the terminal:
+
+```bash
+make trigger                        # unpause + trigger DAG
+docker compose logs -f airflow-scheduler
+```
+
+The DAG runs daily (`@daily`), has `catchup=False`, `max_active_runs=1` and 2 retries per task
+with a 2-minute delay. The warehouse file lives in the `retail_data` Docker volume and is shared
+by scheduler tasks.
+
+## Testing
+
+```bash
+make test                           # 23 pytest tests (incl. offline dbt integration test)
+make lint                           # Ruff
+```
+
+What is covered:
+
+- **Extractor:** happy path, idempotent overwrite, dated partitions, HTTP error, malformed JSON,
+  missing list key, empty response, missing record `id`, connection errors (mocked HTTP).
+- **Loader:** schema creation, row mapping, idempotent reload, multi-date append, missing files,
+  manifest count mismatch, transaction rollback on failure.
+- **Orchestration:** step order, dbt command/env construction, CLI summaries, `--skip-dbt`.
+- **dbt integration (offline):** builds the full project on a deterministic fixture snapshot and
+  asserts category metrics, ranking, basket bands and stock status.
+- **dbt data tests (40 total):** 37 generic schema tests (`unique`, `not_null`,
+  `accepted_values`) plus 3 singular tests: cart-line grain uniqueness, category revenue
+  reconciliation with the fact table, and discounted totals never exceeding gross totals.
+
+CI (GitHub Actions) runs Ruff and the full pytest suite on Python 3.11 and 3.12 for every push
+and pull request.
+
+## Project structure
+
+```text
+.
+├── dags/
+│   └── retail_pipeline.py          # Airflow DAG (extract -> load -> dbt build)
+├── dbt/retail_analytics/
+│   ├── macros/generate_schema_name.sql
+│   ├── models/staging/             # stg_* views + sources.yml + schema tests
+│   ├── models/marts/               # dim/fct/mart tables + schema tests
+│   └── tests/                      # singular dbt reconciliation tests
+├── src/retail_pipeline/
+│   ├── config.py                   # env-driven settings
+│   ├── extract.py                  # DummyJSON extractor with retries + atomic snapshot writes
+│   ├── load.py                     # DuckDB loader (transactional, idempotent per date)
+│   ├── pipeline.py                 # shared runner used by CLI and Airflow
+│   └── cli.py                      # `retail-pipeline` command
+├── tests/                          # pytest unit + offline dbt integration tests
+├── Dockerfile                      # Airflow image with project dependencies
+├── docker-compose.yml              # Postgres + Airflow init/scheduler/webserver
+├── Makefile                        # setup / run / test / up / trigger shortcuts
+└── docs/architecture.md            # design notes, schema and failure handling
+```
+
+## Design decisions
+
+- **Snapshot partitions over blind appends:** every ingestion date gets its own raw partition
+  and a manifest with record counts and ingestion timestamp. Re-running a date replaces the
+  partition atomically instead of duplicating data.
+- **Idempotent, transactional loading:** the loader verifies the manifest, deletes existing rows
+  for that date and re-inserts inside a single DuckDB transaction — safe for Airflow retries and
+  manual re-runs.
+- **Latest-snapshot dedupe in staging:** dbt picks the newest snapshot per entity with
+  `row_number()`, which keeps staging deterministic as history grows and lays the groundwork for
+  future SCD Type 2 tracking.
+- **Fail loudly on bad payloads:** the extractor validates HTTP status, JSON shape, list key,
+  non-empty records and presence of `id` *before* writing anything, so a partial run never
+  produces a half-valid partition.
+- **Local-first, free stack:** DuckDB + Dockerized Airflow + public API means zero cloud cost
+  and one-command reproducibility for reviewers.
+
+## Next steps
+
+- Add a lightweight Streamlit dashboard on top of the marts.
+- Add SCD Type 2 snapshots for product price/stock history.
+- Add a cloud profile (S3 + BigQuery/Snowflake) behind the same dbt models.
+- Send failure notifications (Slack/email) from Airflow on-call callbacks.
 
 ## License
 
