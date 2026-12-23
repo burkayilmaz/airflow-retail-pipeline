@@ -1,0 +1,63 @@
+version: 2
+
+models:
+  - name: stg_products
+    description: Latest snapshot of each product with cleaned fields and derived stock status.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: product_id
+      - not_null:
+          arguments:
+            column_name: product_id
+      - not_null:
+          arguments:
+            column_name: title
+      - not_null:
+          arguments:
+            column_name: category
+      - not_null:
+          arguments:
+            column_name: price
+      - accepted_values:
+          arguments:
+            column_name: stock_status
+            values: ["Out of Stock", "Low Stock", "Healthy"]
+
+  - name: stg_carts
+    description: Latest snapshot of each cart with basket-level totals.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: cart_id
+      - not_null:
+          arguments:
+            column_name: cart_id
+      - not_null:
+          arguments:
+            column_name: user_id
+      - not_null:
+          arguments:
+            column_name: cart_total
+      - not_null:
+          arguments:
+            column_name: discounted_total
+
+  - name: stg_cart_items
+    description: Latest snapshot of each cart line item.
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: cart_id
+      - not_null:
+          arguments:
+            column_name: line_number
+      - not_null:
+          arguments:
+            column_name: product_id
+      - not_null:
+          arguments:
+            column_name: quantity
+      - not_null:
+          arguments:
+            column_name: line_total

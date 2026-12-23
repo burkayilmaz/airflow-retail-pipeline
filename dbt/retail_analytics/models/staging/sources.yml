@@ -1,0 +1,13 @@
+version: 2
+
+sources:
+  - name: raw
+    description: Raw snapshot tables loaded from the DummyJSON API by the Python loader.
+    schema: raw
+    tables:
+      - name: products_snapshots
+        description: One row per product per ingestion date (append-only snapshots).
+      - name: carts_snapshots
+        description: One row per cart per ingestion date (append-only snapshots).
+      - name: cart_items_snapshots
+        description: One row per cart line item per ingestion date.

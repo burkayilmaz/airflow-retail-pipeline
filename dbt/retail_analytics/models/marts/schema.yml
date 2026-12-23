@@ -1,0 +1,109 @@
+version: 2
+
+models:
+  - name: dim_products
+    description: Product dimension with pricing, stock health and inventory value.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: product_id
+      - not_null:
+          arguments:
+            column_name: product_id
+      - not_null:
+          arguments:
+            column_name: category
+      - not_null:
+          arguments:
+            column_name: price
+      - accepted_values:
+          arguments:
+            column_name: stock_status
+            values: ["Out of Stock", "Low Stock", "Healthy"]
+
+  - name: fct_cart_items
+    description: Cart line-item fact table enriched with product category and title.
+    columns:
+      - name: cart_id
+        description: Foreign key to stg_carts / mart_cart_summary.
+      - name: product_id
+        description: Foreign key to dim_products.
+      - name: line_total
+        description: Gross line amount before cart-level discounts.
+      - name: discounted_total
+        description: Net line amount after discounts.
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: cart_id
+      - not_null:
+          arguments:
+            column_name: line_number
+      - not_null:
+          arguments:
+            column_name: product_id
+      - not_null:
+          arguments:
+            column_name: category
+      - not_null:
+          arguments:
+            column_name: quantity
+
+  - name: mart_product_performance
+    description: Product-level revenue, units sold and stock health with revenue ranks.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: product_id
+      - not_null:
+          arguments:
+            column_name: product_id
+      - not_null:
+          arguments:
+            column_name: net_revenue
+
+  - name: mart_category_performance
+    description: Category-level rollup of catalog, inventory and sales metrics.
+    columns:
+      - name: category
+        description: Product category.
+      - name: gross_revenue
+        description: Revenue before discounts.
+      - name: net_revenue
+        description: Revenue after discounts.
+      - name: inventory_to_revenue_ratio
+        description: Inventory value divided by net revenue (lower means faster turning stock).
+    data_tests:
+      - unique:
+          arguments:
+            column_name: category
+      - not_null:
+          arguments:
+            column_name: category
+      - not_null:
+          arguments:
+            column_name: gross_revenue
+      - not_null:
+          arguments:
+            column_name: net_revenue
+
+  - name: mart_cart_summary
+    description: One row per cart with basket size banding and discount rate.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: cart_id
+      - not_null:
+          arguments:
+            column_name: cart_id
+      - not_null:
+          arguments:
+            column_name: discounted_total
+      - accepted_values:
+          arguments:
+            column_name: basket_size_band
+            values:
+              - "Single item"
+              - "Small basket (2-3)"
+              - "Medium basket (4-6)"
+              - "Large basket (7+)"
