@@ -1,0 +1,38 @@
+# Environment
+.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.Python
+
+# Local data & warehouse files
+data/*
+!data/.gitkeep
+*.duckdb
+*.duckdb.wal
+*.db
+
+# Airflow
+logs/
+airflow.cfg
+airflow.db
+webserver_config.py
+
+# dbt
+dbt/**/target/
+dbt/**/dbt_packages/
+dbt/**/logs/
+.dbt/
+
+# Tests & tooling
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

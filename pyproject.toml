@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "retail-pipeline"
+version = "0.1.0"
+description = "End-to-end retail analytics pipeline: API extractor, DuckDB warehouse, dbt models and Airflow orchestration"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Burkay Yılmaz" }]
+dependencies = [
+    "requests>=2.32,<3",
+    "duckdb>=1.2,<2",
+    "dbt-duckdb>=1.9,<2",
+    "python-dotenv>=1.0,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0,<9",
+    "responses>=0.25,<1",
+    "ruff>=0.9,<1",
+]
+
+[project.scripts]
+retail-pipeline = "retail_pipeline.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
