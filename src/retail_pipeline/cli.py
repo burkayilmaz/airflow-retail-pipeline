@@ -1,0 +1,93 @@
+"""Command-line entry point for running the retail pipeline locally."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+from collections.abc import Sequence
+
+from retail_pipeline.config import get_settings
+from retail_pipeline.extract import extract_snapshot
+from retail_pipeline.load import load_snapshot
+from retail_pipeline.pipeline import run_dbt
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="retail-pipeline",
+        description="Extract DummyJSON retail data, load DuckDB and build dbt models.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    run_parser = subparsers.add_parser("run", help="Run extract -> load -> dbt build")
+    run_parser.add_argument("--date", help="Ingestion date (YYYY-MM-DD); defaults to today UTC")
+    run_parser.add_argument("--skip-dbt", action="store_true", help="Skip dbt after loading")
+
+    extract_parser = subparsers.add_parser("extract", help="Only write the raw JSON snapshot")
+    extract_parser.add_argument("--date", help="Ingestion date (YYYY-MM-DD); defaults to today UTC")
+
+    load_parser = subparsers.add_parser("load", help="Only load a raw snapshot into DuckDB")
+    load_parser.add_argument("--date", help="Ingestion date (YYYY-MM-DD); defaults to today UTC")
+
+    dbt_parser = subparsers.add_parser("dbt", help="Run a dbt command (default: build)")
+    dbt_parser.add_argument("dbt_command", nargs="?", default="build")
+    dbt_parser.add_argument("extra", nargs=argparse.REMAINDER)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    settings = get_settings()
+
+    if args.command == "run":
+        extract_result = extract_snapshot(args.date, settings=settings)
+        load_result = load_snapshot(extract_result.ingestion_date, settings=settings)
+        summary = {
+            "ingestion_date": extract_result.ingestion_date,
+            "raw_dir": str(extract_result.raw_dir),
+            "warehouse_path": str(load_result.warehouse_path),
+            "raw_row_counts": load_result.row_counts,
+        }
+        if not args.skip_dbt:
+            run_dbt("build", settings=settings)
+            summary["dbt_status"] = "success"
+        print(json.dumps(summary, indent=2))
+        return 0
+
+    if args.command == "extract":
+        result = extract_snapshot(args.date, settings=settings)
+        print(
+            json.dumps(
+                {"ingestion_date": result.ingestion_date, "record_counts": result.record_counts}
+            )
+        )
+        return 0
+
+    if args.command == "load":
+        result = load_snapshot(args.date, settings=settings)
+        print(
+            json.dumps(
+                {
+                    "ingestion_date": result.ingestion_date,
+                    "warehouse_path": str(result.warehouse_path),
+                    "row_counts": result.row_counts,
+                }
+            )
+        )
+        return 0
+
+    if args.command == "dbt":
+        run_dbt(args.dbt_command, settings=settings, extra_args=args.extra)
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
