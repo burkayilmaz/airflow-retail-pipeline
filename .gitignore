@@ -24,6 +24,8 @@ webserver_config.py
 dbt/**/target/
 dbt/**/dbt_packages/
 dbt/**/logs/
+dbt/**/.user.yml
+.user.yml
 .dbt/
 
 # Tests & tooling
