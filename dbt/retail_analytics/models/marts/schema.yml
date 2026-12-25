@@ -107,3 +107,41 @@ models:
               - "Small basket (2-3)"
               - "Medium basket (4-6)"
               - "Large basket (7+)"
+
+  - name: dim_products_scd
+    description: >
+      SCD Type 2 product dimension built from the products_snapshot dbt snapshot.
+      One row per product version with valid_from/valid_to and an is_current flag;
+      a new version is created only when a tracked product attribute changes.
+    columns:
+      - name: product_version_id
+        description: Surrogate key of one product version (snapshot dbt_scd_id).
+      - name: product_id
+        description: Natural product key (repeats across versions).
+      - name: valid_from
+        description: Timestamp when this version became current.
+      - name: valid_to
+        description: Timestamp when this version was superseded; null for the current row.
+      - name: is_current
+        description: True for the single active version of a product.
+      - name: version_number
+        description: 1-based version sequence per product ordered by valid_from.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: product_version_id
+      - not_null:
+          arguments:
+            column_name: product_version_id
+      - not_null:
+          arguments:
+            column_name: product_id
+      - not_null:
+          arguments:
+            column_name: valid_from
+      - not_null:
+          arguments:
+            column_name: is_current
+      - not_null:
+          arguments:
+            column_name: version_number

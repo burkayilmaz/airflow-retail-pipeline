@@ -32,6 +32,7 @@ flowchart LR
     RAW -->|"idempotent loader<br/>delete + insert per date"| DB[("DuckDB<br/>raw.*_snapshots")]
     DB --> STG["dbt staging views<br/>latest snapshot per entity"]
     STG --> MARTS["dbt marts<br/>dimensions, facts, aggregates"]
+    STG --> SNAP["dbt snapshot<br/>products_snapshot"] --> SCD["marts.dim_products_scd<br/>SCD Type 2 history"]
     subgraph AIRFLOW["Apache Airflow · daily DAG"]
         E["extract_snapshot"] --> L["load_duckdb"] --> T["dbt_build"]
     end
@@ -49,7 +50,7 @@ Detailed flow, schema and failure-handling notes: [`docs/architecture.md`](docs/
 | Transformation | dbt (`dbt-duckdb`) | Staging views and tested mart tables (dims, facts, aggregates) |
 | Orchestration | Apache Airflow 2.10 | Daily DAG with retries, task isolation and XCom summaries |
 | Metadata DB | PostgreSQL 16 (Docker) | Airflow metadata database |
-| Quality | pytest, dbt data tests, Ruff | 23 pytest tests, 40 dbt tests (37 generic + 3 singular), Ruff lint |
+| Quality | pytest, dbt data tests, Ruff | 24 pytest tests, 49 dbt tests (43 generic + 6 singular), Ruff lint |
 | CI | GitHub Actions | Lint + full test suite on Python 3.11 and 3.12 |
 
 **Data source:** [`dummyjson.com`](https://dummyjson.com) — free public demo API (no API key).
@@ -71,6 +72,41 @@ across 24 categories.
 | `marts` | `mart_product_performance` | one row per product | Units, revenue, discount, overall & category revenue rank |
 | `marts` | `mart_category_performance` | one row per category | Catalog, inventory and revenue metrics per category |
 | `marts` | `mart_cart_summary` | one row per cart | Basket totals, discount rate, basket-size band |
+| `snapshots` | `products_snapshot` | product × version | dbt snapshot table with `dbt_valid_from` / `dbt_valid_to` and tracked attributes |
+| `marts` | `dim_products_scd` | product × version | SCD Type 2 dimension: `valid_from`, `valid_to`, `is_current`, `version_number` |
+
+### SCD Type 2 product history
+
+`snapshots/products_snapshot.sql` tracks price/stock and other product attribute changes
+using dbt's **check** strategy over `stg_products` (tracked columns: `title`, `category`,
+`brand`, `sku`, `price`, `discount_percentage`, `rating`, `stock`, `availability_status`).
+It runs as part of every `dbt build` — no extra Airflow task or CLI step is needed:
+
+```text
+dbt build: stg_products (view) -> products_snapshot (snapshot) -> dim_products_scd (table)
+```
+
+- First run creates version 1 for every product (`dbt_valid_to` null, `is_current` true).
+- A later ingestion date creates a new version **only** when a tracked attribute changes:
+  the old row is closed with `dbt_valid_to = now` and a new active row starts at
+  `dbt_valid_from = now`. Unchanged products keep their single active row, and re-running
+  `dbt build` on the same data is a no-op (no duplicate versions).
+- `marts.dim_products_scd` exposes the SCD2 dimension with a surrogate
+  `product_version_id`, `valid_from`, `valid_to`, `is_current` and `version_number`.
+  `marts.dim_products` stays the lightweight latest-state dimension used by the marts; a
+  singular test asserts the current SCD row matches it.
+- Validity timestamps are dbt run timestamps (when the change was observed). Backfilling an
+  older ingestion date after newer data has been loaded does not rewrite observed history,
+  because staging always exposes the latest snapshot per product.
+
+Example — price/stock history for one product:
+
+```sql
+select valid_from, valid_to, price, stock, stock_status, is_current
+from marts.dim_products_scd
+where product_id = 1
+order by version_number;
+```
 
 ### Sample results (live run)
 
@@ -141,7 +177,7 @@ by scheduler tasks.
 ## Testing
 
 ```bash
-make test                           # 23 pytest tests (incl. offline dbt integration test)
+make test                           # 24 pytest tests (incl. offline dbt integration tests)
 make lint                           # Ruff
 ```
 
@@ -154,9 +190,15 @@ What is covered:
 - **Orchestration:** step order, dbt command/env construction, CLI summaries, `--skip-dbt`.
 - **dbt integration (offline):** builds the full project on a deterministic fixture snapshot and
   asserts category metrics, ranking, basket bands and stock status.
-- **dbt data tests (40 total):** 37 generic schema tests (`unique`, `not_null`,
-  `accepted_values`) plus 3 singular tests: cart-line grain uniqueness, category revenue
-  reconciliation with the fact table, and discounted totals never exceeding gross totals.
+- **SCD Type 2 (offline):** loads two dated fixture snapshots; price/stock changes create new
+  versions with closed, contiguous validity periods, an unchanged product keeps one row,
+  re-running `dbt build` creates no extra versions, and a price/stock history query returns
+  both versions.
+- **dbt data tests (49 total):** 43 generic schema tests (`unique`, `not_null`,
+  `accepted_values`) plus 6 singular tests: cart-line grain uniqueness, category revenue
+  reconciliation with the fact table, discounted totals never exceeding gross totals,
+  SCD2 single current version per product, contiguous non-overlapping validity periods, and
+  current SCD rows matching `dim_products`.
 
 CI (GitHub Actions) runs Ruff and the full pytest suite on Python 3.11 and 3.12 for every push
 and pull request.
@@ -170,8 +212,9 @@ and pull request.
 ├── dbt/retail_analytics/
 │   ├── macros/generate_schema_name.sql
 │   ├── models/staging/             # stg_* views + sources.yml + schema tests
-│   ├── models/marts/               # dim/fct/mart tables + schema tests
-│   └── tests/                      # singular dbt reconciliation tests
+│   ├── models/marts/               # dim/fct/mart tables incl. dim_products_scd + tests
+│   ├── snapshots/products_snapshot.sql  # SCD Type 2 dbt snapshot (check strategy)
+│   └── tests/                      # singular dbt reconciliation & SCD2 invariant tests
 ├── src/retail_pipeline/
 │   ├── config.py                   # env-driven settings
 │   ├── extract.py                  # DummyJSON extractor with retries + atomic snapshot writes
@@ -194,8 +237,11 @@ and pull request.
   for that date and re-inserts inside a single DuckDB transaction — safe for Airflow retries and
   manual re-runs.
 - **Latest-snapshot dedupe in staging:** dbt picks the newest snapshot per entity with
-  `row_number()`, which keeps staging deterministic as history grows and lays the groundwork for
-  future SCD Type 2 tracking.
+  `row_number()`, which keeps staging deterministic as history grows.
+- **SCD Type 2 via a dbt snapshot, not bespoke merge SQL:** the snapshot's check strategy
+  versions a product only when a tracked price/stock/catalog attribute changes, runs inside
+  every `dbt build`, and is guarded by singular tests for single-current-row, contiguous
+  validity periods and reconciliation with `dim_products`.
 - **Fail loudly on bad payloads:** the extractor validates HTTP status, JSON shape, list key,
   non-empty records and presence of `id` *before* writing anything, so a partial run never
   produces a half-valid partition.
@@ -204,8 +250,7 @@ and pull request.
 
 ## Next steps
 
-- Add a lightweight Streamlit dashboard on top of the marts.
-- Add SCD Type 2 snapshots for product price/stock history.
+- Add a lightweight Streamlit dashboard on top of the marts (including SCD2 price history).
 - Add a cloud profile (S3 + BigQuery/Snowflake) behind the same dbt models.
 - Send failure notifications (Slack/email) from Airflow on-call callbacks.
 

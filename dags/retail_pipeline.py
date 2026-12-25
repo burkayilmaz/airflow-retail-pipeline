@@ -51,7 +51,8 @@ default_args = {
 with DAG(
     dag_id="retail_analytics_pipeline",
     description=(
-        "Extract products/carts from DummyJSON, load the DuckDB raw schema and build dbt marts."
+        "Extract products/carts from DummyJSON, load the DuckDB raw schema and build dbt "
+        "marts plus SCD Type 2 product history."
     ),
     schedule="@daily",
     start_date=datetime(2026, 1, 1),

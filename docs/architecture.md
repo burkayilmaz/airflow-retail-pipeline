@@ -25,6 +25,10 @@
    - Staging views deduplicate to the latest snapshot per entity and apply light cleaning.
    - Marts join catalog + sales data and expose tested dimensions, a fact table and three
      analytics marts.
+   - A dbt snapshot (`snapshots/products_snapshot.sql`, check strategy) tracks product
+     price/stock/catalog changes as SCD Type 2; `marts.dim_products_scd` exposes the versioned
+     dimension. `dbt build` runs staging -> snapshot -> marts -> tests in dependency order,
+     so the snapshot is refreshed on every pipeline/Airflow run with no extra task.
    - dbt runs with an isolated `--target-path` / `--log-path` under the data directory so the
      mounted `dbt/` folder in Docker can stay read-only.
 
@@ -55,21 +59,40 @@
 - `stg_cart_items` — latest snapshot per `(cart_id, line_number)` with `discounted_total`
   defaulted to `line_total` when null.
 
+### `snapshots` (dbt snapshot)
+
+- `products_snapshot` — dbt snapshot of `stg_products` using `strategy='check'` with
+  `unique_key='product_id'` and tracked columns `title`, `category`, `brand`, `sku`,
+  `price`, `discount_percentage`, `rating`, `stock`, `availability_status` (plus derived
+  `net_price`, `stock_status`, `inventory_value` carried along). dbt adds
+  `dbt_scd_id`, `dbt_updated_at`, `dbt_valid_from` and `dbt_valid_to`.
+- First snapshot run inserts version 1 for every product. Later runs insert a new version
+  (closing the previous one with `dbt_valid_to`) **only** when a tracked attribute differs
+  from the active row. Re-running with unchanged data is a no-op.
+- Validity timestamps are dbt run timestamps (when the change was observed), not the raw
+  `ingestion_date`.
+
 ### `marts` (dbt tables)
 
 | Model | Grain | Key metrics |
 |---|---|---|
 | `dim_products` | product | price, net price, rating, stock, stock status, inventory value |
+| `dim_products_scd` | product version | SCD Type 2 history: `product_version_id` (surrogate), attributes, `valid_from`, `valid_to`, `is_current`, `version_number` |
 | `fct_cart_items` | cart line | unit price, quantity, gross/net line totals, discount amount, category |
 | `mart_product_performance` | product | carts, units sold, gross/net revenue, discount, overall & in-category rank |
 | `mart_category_performance` | category | products in catalog, units, carts, gross/net revenue, discount rate, avg selling price, avg rating, stock, inventory value, inventory-to-revenue ratio |
 | `mart_cart_summary` | cart | totals, discount rate, avg unit price, basket-size band |
 
+`dim_products_scd` keeps `dim_products` as the simple current-state dimension used by the
+marts, while the SCD table answers price/stock history questions and is validated against
+`dim_products` on every `dbt build`.
+
 ## Data quality
 
-**Generic tests (37 in `schema.yml` files, part of 40 total dbt tests):** uniqueness and
+**Generic tests (43 in `schema.yml` files, part of 49 total dbt tests):** uniqueness and
 non-null keys, non-null core measures, accepted values for `stock_status` and
-`basket_size_band`.
+`basket_size_band`, plus SCD2 key/validity/version non-null checks and surrogate-key
+uniqueness.
 
 **Singular tests:**
 
@@ -78,6 +101,9 @@ non-null keys, non-null core measures, accepted values for `stock_status` and
 | `assert_cart_item_grain_unique` | duplicate rows on `(cart_id, line_number)` in the fact table |
 | `assert_category_revenue_reconciles` | category mart gross revenue drifting from the fact table sum |
 | `assert_discounted_not_above_gross` | discounted line totals exceeding their gross line total |
+| `assert_scd_single_current_version` | a product with zero or multiple `is_current` rows in `dim_products_scd` |
+| `assert_scd_validity_periods` | overlapping/gapped validity periods, `valid_to <= valid_from`, or mislabeled current rows |
+| `assert_scd_current_matches_dim_products` | current SCD2 row drifting from the latest-state `dim_products` row |
 
 `dbt build` runs models and tests in dependency order, so downstream marts are not built if an
 upstream test fails. The Airflow `dbt_build` task fails and retries automatically in that case.
@@ -93,6 +119,7 @@ upstream test fails. The Airflow `dbt_build` task fails and retries automaticall
 | Manifest/file mismatch | Loader raises `LoadError`; Airflow retries or surfaces failure |
 | Constraint error during load | Transaction rolls back; previous rows for the date remain intact |
 | Failing dbt test | `dbt build` exits non-zero; task fails and triggers retries |
+| Repeated `dbt build` on unchanged data | Snapshot detects no tracked changes → no new SCD versions; marts rebuild deterministically |
 
 ## Configuration
 
@@ -111,7 +138,13 @@ upstream test fails. The Airflow `dbt_build` task fails and retries automaticall
 ## Operational notes
 
 - **Backfills:** run `retail-pipeline run --date YYYY-MM-DD` locally, or clear/trigger a DAG run
-  with the desired logical date in Airflow. Loads are idempotent for a given date.
+  with the desired logical date in Airflow. Loads are idempotent for a given date. SCD2
+  versions are created when a `dbt build` observes a tracked product change in the latest
+  snapshot, so loading older dates after newer ones changes raw history but does not rewrite
+  already-observed SCD periods.
+- **SCD2 history query:** `select valid_from, valid_to, price, stock, stock_status from
+  marts.dim_products_scd where product_id = 1 order by version_number;` shows every version
+  with `valid_to` null on the current row.
 - **Airflow timezone:** Compose sets `Europe/Istanbul`; the DAG's logical date (`ds`) can differ
   from the UTC calendar date around midnight. Pass explicit dates for deterministic local runs.
 - **Resetting local state:** `make clean` removes raw partitions, the DuckDB file, dbt artifacts
