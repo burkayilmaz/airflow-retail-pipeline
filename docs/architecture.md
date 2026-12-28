@@ -39,15 +39,21 @@
      and load so backfills and retries target the same partition.
    - Each Python task returns a small summary dict (record/row counts) stored in XCom for
      observability in the Airflow UI.
+   - `on_failure_callback=notify_failure` (`retail_pipeline.notifications`): after retries are
+     exhausted, builds a compact failure summary (DAG, task, run, logical date, attempt, error,
+     log URL) and fans out to every configured channel — Slack incoming webhook and/or SMTP
+     email. With no `RETAIL_ALERT_*` settings the callback is a no-op.
 
 5. **Serve** (`dashboard/app.py` + `retail_pipeline.dashboard_data`)
    - Streamlit app with four tabs: Overview, Categories, Products and Price history (SCD2).
    - Every query opens a short-lived **read-only** DuckDB connection (`connect_read_only`), so
-     the dashboard can stay open while Airflow/dbt writes the next snapshot; `dashboard_data`
-     raises a user-facing `DashboardDataError` when the warehouse is missing or empty.
+     the Streamlit process never holds DuckDB's write lock; `dashboard_data` raises a
+     user-facing `DashboardDataError` when the warehouse is missing or empty.
    - Streamlit caches query results keyed by warehouse path + file mtime, so new pipeline runs
      show up on reload (or via the sidebar **Refresh data** button).
-   - Reads `RETAIL_WAREHOUSE_PATH` (default `<data_dir>/warehouse/retail.duckdb`).
+   - Reads `RETAIL_WAREHOUSE_PATH` (default `<data_dir>/warehouse/retail.duckdb`). The optional
+     Docker Compose `dashboard` profile runs the same app on port `8501` and mounts the
+     `retail_data` volume read-only at `/data`.
 
 ## Warehouse schemas
 
@@ -128,6 +134,8 @@ upstream test fails. The Airflow `dbt_build` task fails and retries automaticall
 | Manifest/file mismatch | Loader raises `LoadError`; Airflow retries or surfaces failure |
 | Constraint error during load | Transaction rolls back; previous rows for the date remain intact |
 | Failing dbt test | `dbt build` exits non-zero; task fails and triggers retries |
+| Task failure after retries | `on_failure_callback` sends Slack and/or email when configured; unconfigured → Airflow logs only |
+| Alert delivery failure | Warning logged; callback never raises, the other channel is still attempted, and the task failure is recorded normally |
 | Repeated `dbt build` on unchanged data | Snapshot detects no tracked changes → no new SCD versions; marts rebuild deterministically |
 
 ## Configuration
@@ -141,6 +149,12 @@ upstream test fails. The Airflow `dbt_build` task fails and retries automaticall
 | `RETAIL_DBT_PROJECT_DIR` | `<repo>/dbt/retail_analytics` | dbt runner |
 | `DBT_PROFILES_DIR` | `./dbt/retail_analytics` | dbt |
 | `DBT_TARGET` | `dev` | dbt |
+| `RETAIL_ALERT_WEBHOOK_URL` | unset | Slack incoming webhook for failure alerts (callback) |
+| `RETAIL_ALERT_EMAIL_TO` | unset | Comma-separated recipients for email alerts |
+| `RETAIL_ALERT_EMAIL_FROM` | unset | Sender address for email alerts |
+| `RETAIL_ALERT_SMTP_HOST` / `RETAIL_ALERT_SMTP_PORT` | unset / `587` | SMTP server for email alerts |
+| `RETAIL_ALERT_SMTP_USER` / `RETAIL_ALERT_SMTP_PASSWORD` | unset | Optional SMTP login |
+| `RETAIL_ALERT_SMTP_STARTTLS` | `true` | Upgrade the SMTP connection with STARTTLS |
 | `AIRFLOW_SECRET_KEY` | `change-me-in-production` | Docker Compose webserver |
 | `_AIRFLOW_WWW_USER_USERNAME` / `_AIRFLOW_WWW_USER_PASSWORD` | `admin` / `admin` | Docker Compose init user |
 
@@ -158,7 +172,12 @@ upstream test fails. The Airflow `dbt_build` task fails and retries automaticall
 - **Dashboard read-only access:** connection strings are opened read-only per query and
   short-lived, so DuckDB's single-writer lock is never held by the Streamlit process. Run
   `make dashboard` after at least one `make run` (or point `RETAIL_WAREHOUSE_PATH` at another
-  completed warehouse file).
+  completed warehouse file). With Docker Compose, `make dashboard-up` starts just the dashboard
+  container against the Airflow `retail_data` volume, and `make up-all` starts the full stack
+  including the `dashboard` profile.
+- **Failure alert testing:** trigger a failed DAG run with `RETAIL_ALERT_WEBHOOK_URL` set to a
+  Slack webhook (or configure SMTP variables) in `.env`; with no alert variables the callback
+  silently does nothing. Alerts are sent only after a task's retries are exhausted.
 - **Airflow timezone:** Compose sets `Europe/Istanbul`; the DAG's logical date (`ds`) can differ
   from the UTC calendar date around midnight. Pass explicit dates for deterministic local runs.
 - **Resetting local state:** `make clean` removes raw partitions, the DuckDB file, dbt artifacts

@@ -53,9 +53,10 @@ Detailed flow, schema and failure-handling notes: [`docs/architecture.md`](docs/
 | Storage | Local JSON lake + DuckDB | Dated raw partitions + columnar analytical warehouse (zero external services) |
 | Transformation | dbt (`dbt-duckdb`) | Staging views and tested mart tables (dims, facts, aggregates) |
 | Orchestration | Apache Airflow 2.10 | Daily DAG with retries, task isolation and XCom summaries |
+| Alerting | Slack webhook / SMTP email | `on_failure_callback` sends task failure summaries; no-op when unset |
 | Dashboard | Streamlit | Read-only interactive dashboard over the marts and SCD Type 2 price history |
 | Metadata DB | PostgreSQL 16 (Docker) | Airflow metadata database |
-| Quality | pytest, Streamlit AppTest, dbt data tests, Ruff | 34 pytest tests, 49 dbt tests (43 generic + 6 singular), Ruff lint |
+| Quality | pytest, Streamlit AppTest, dbt data tests, Ruff | 46 pytest tests, 49 dbt tests (43 generic + 6 singular), Ruff lint |
 | CI | GitHub Actions | Lint + full test suite on Python 3.11 and 3.12 |
 
 **Data source:** [`dummyjson.com`](https://dummyjson.com) — free public demo API (no API key).
@@ -180,6 +181,30 @@ The DAG runs daily (`@daily`), has `catchup=False`, `max_active_runs=1` and 2 re
 with a 2-minute delay. The warehouse file lives in the `retail_data` Docker volume and is shared
 by scheduler tasks.
 
+To start the Airflow stack together with the containerized dashboard (reads the same
+`retail_data` volume read-only):
+
+```bash
+docker compose --profile dashboard up -d --build   # or: make up-all
+make dashboard-up                                  # dashboard container only
+```
+
+### Failure notifications
+
+The DAG registers `retail_pipeline.notifications.notify_failure` as its `on_failure_callback`.
+When a task fails after its retries, it sends a compact summary (DAG, task, run, logical date,
+attempt, error, log URL) to every configured channel:
+
+| Channel | Environment variables |
+|---|---|
+| Slack incoming webhook | `RETAIL_ALERT_WEBHOOK_URL` |
+| SMTP email | `RETAIL_ALERT_EMAIL_TO` (comma-separated), `RETAIL_ALERT_EMAIL_FROM`, `RETAIL_ALERT_SMTP_HOST`, `RETAIL_ALERT_SMTP_PORT` (default `587`), `RETAIL_ALERT_SMTP_USER`, `RETAIL_ALERT_SMTP_PASSWORD`, `RETAIL_ALERT_SMTP_STARTTLS` (default `true`) |
+
+Set one or both in `.env`; with neither configured the callback is a no-op and failures stay in
+Airflow logs. Delivery failures are logged as warnings and never raise, so they cannot mask the
+original task failure. `.env.example` lists all variables, and `docker-compose.yml` forwards
+them to the Airflow containers.
+
 ## Dashboard
 
 ![Retail analytics dashboard overview](docs/dashboard_overview.png)
@@ -200,11 +225,13 @@ The Streamlit app reads the DuckDB warehouse **read-only** and turns the marts i
 make dashboard
 # or: .venv/bin/streamlit run dashboard/app.py
 # custom warehouse: RETAIL_WAREHOUSE_PATH=/path/to/retail.duckdb make dashboard
+# containerized against the Compose volume: make dashboard-up (or make up-all)
 ```
 
-The app opens its own short-lived read-only DuckDB connection per query, so it can stay open
-while Airflow/dbt writes the next snapshot; cached results are keyed on the warehouse file's
-mtime, and the sidebar has a **Refresh data** button.
+The app opens its own short-lived read-only DuckDB connection per query, so the Streamlit
+process never holds DuckDB's write lock; cached results are keyed on the warehouse file's
+mtime, and the sidebar has a **Refresh data** button. In Docker Compose, the `dashboard`
+profile mounts the `retail_data` volume read-only at `/data` and serves on port `8501`.
 
 ![SCD Type 2 price history tab](docs/dashboard_price_history.png)
 
@@ -214,7 +241,7 @@ changes (price, discount and stock) to exercise the SCD2 history.*
 ## Testing
 
 ```bash
-make test                           # 34 pytest tests (incl. dbt integration + dashboard tests)
+make test                           # 46 pytest tests (dbt, dashboard and alerting tests)
 make lint                           # Ruff
 ```
 
@@ -235,6 +262,10 @@ What is covered:
   price/stock change (overview KPIs, category/product filters, inventory health, basket
   bands, version history, change log, missing/empty warehouse errors) and two Streamlit
   `AppTest` smoke tests render the full app and the missing-warehouse state.
+- **Failure notifications:** message formatting from Airflow callback contexts (including
+  missing context and long-error truncation), Slack webhook payload/HTTP error handling, SMTP
+  STARTTLS/login/message delivery, and failure isolation (callback never raises, one broken
+  channel does not block the other, no-op when unconfigured).
 - **dbt data tests (49 total):** 43 generic schema tests (`unique`, `not_null`,
   `accepted_values`) plus 6 singular tests: cart-line grain uniqueness, category revenue
   reconciliation with the fact table, discounted totals never exceeding gross totals,
@@ -263,12 +294,14 @@ and pull request.
 │   ├── dashboard_data.py           # read-only DuckDB queries behind the dashboard
 │   ├── extract.py                  # DummyJSON extractor with retries + atomic snapshot writes
 │   ├── load.py                     # DuckDB loader (transactional, idempotent per date)
+│   ├── notifications.py            # Slack webhook / SMTP email on_failure_callback
 │   ├── pipeline.py                 # shared runner used by CLI and Airflow
 │   └── cli.py                      # `retail-pipeline` command
-├── tests/                          # pytest unit, dbt integration and dashboard/AppTest tests
+├── tests/                          # pytest unit, dbt integration, dashboard and alerting tests
 ├── .streamlit/config.toml          # dashboard theme and minimal toolbar
 ├── Dockerfile                      # Airflow image with project dependencies
-├── docker-compose.yml              # Postgres + Airflow init/scheduler/webserver
+├── Dockerfile.dashboard            # Streamlit dashboard image (Compose `dashboard` profile)
+├── docker-compose.yml              # Postgres + Airflow + optional dashboard profile
 ├── Makefile                        # setup / run / test / dashboard / up / trigger shortcuts
 └── docs/
     ├── architecture.md             # design notes, schema and failure handling
@@ -297,14 +330,15 @@ and pull request.
   DuckDB connections and never writes to the warehouse. Its SQL lives in `dashboard_data.py`
   so it is unit-tested against a two-day SCD2 fixture and smoke-tested with Streamlit's
   `AppTest`.
+- **Failure alerts as a non-raising callback:** `notify_failure` reads `RETAIL_ALERT_*` env
+  vars at call time, fans out to a Slack webhook and/or SMTP email, and swallows delivery
+  errors with a warning so Airflow still records the original task failure.
 - **Local-first, free stack:** DuckDB + Dockerized Airflow + public API means zero cloud cost
   and one-command reproducibility for reviewers.
 
 ## Next steps
 
 - Add a cloud profile (S3 + BigQuery/Snowflake) behind the same dbt models.
-- Send failure notifications (Slack/email) from Airflow on-call callbacks.
-- Add an optional Docker Compose profile so the dashboard can serve the Airflow volume directly.
 
 ## License
 
