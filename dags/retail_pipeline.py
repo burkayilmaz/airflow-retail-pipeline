@@ -11,6 +11,7 @@ from airflow.operators.python import PythonOperator
 from retail_pipeline.config import get_settings
 from retail_pipeline.extract import extract_snapshot
 from retail_pipeline.load import load_snapshot
+from retail_pipeline.notifications import notify_failure
 from retail_pipeline.pipeline import run_dbt
 
 
@@ -46,6 +47,7 @@ default_args = {
     "email_on_retry": False,
     "retries": 2,
     "retry_delay": timedelta(minutes=2),
+    "on_failure_callback": notify_failure,
 }
 
 with DAG(
