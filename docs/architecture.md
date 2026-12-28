@@ -44,7 +44,20 @@
      log URL) and fans out to every configured channel — Slack incoming webhook and/or SMTP
      email. With no `RETAIL_ALERT_*` settings the callback is a no-op.
 
-5. **Serve** (`dashboard/app.py` + `retail_pipeline.dashboard_data`)
+5. **Cloud handoff** (`retail_pipeline.cloud_export` + `dbt/retail_analytics/profiles.yml`)
+   - `retail-pipeline export-raw` copies `raw.products_snapshots`, `raw.carts_snapshots` and
+     `raw.cart_items_snapshots` to `data/export/raw/*.parquet` via DuckDB `COPY`. With
+     `--s3-uri` (or `RETAIL_S3_URI`) it uploads them to `s3://bucket/prefix/raw/*.parquet`;
+     boto3 is imported lazily and lives in the optional `.[cloud]` extra.
+   - `cloud/load_bigquery.sh` creates the `raw`, `staging`, `marts`, `snapshots` and target
+     datasets and loads the Parquet files with `bq load --autodetect --replace`.
+     `cloud/snowflake_bootstrap.sql` creates the `RETAIL` database, schemas, S3 stage and raw
+     tables and loads them with `COPY INTO ... MATCH_BY_COLUMN_NAME`.
+   - The same dbt models then build with `DBT_TARGET=bigquery` or `DBT_TARGET=snowflake`.
+     `profiles.yml` declares `dev`, `bigquery` and `snowflake` targets; the custom schema macro
+     keeps `staging` / `marts` / `snapshots` names identical across warehouses.
+
+6. **Serve** (`dashboard/app.py` + `retail_pipeline.dashboard_data`)
    - Streamlit app with four tabs: Overview, Categories, Products and Price history (SCD2).
    - Every query opens a short-lived **read-only** DuckDB connection (`connect_read_only`), so
      the Streamlit process never holds DuckDB's write lock; `dashboard_data` raises a
@@ -155,6 +168,11 @@ upstream test fails. The Airflow `dbt_build` task fails and retries automaticall
 | `RETAIL_ALERT_SMTP_HOST` / `RETAIL_ALERT_SMTP_PORT` | unset / `587` | SMTP server for email alerts |
 | `RETAIL_ALERT_SMTP_USER` / `RETAIL_ALERT_SMTP_PASSWORD` | unset | Optional SMTP login |
 | `RETAIL_ALERT_SMTP_STARTTLS` | `true` | Upgrade the SMTP connection with STARTTLS |
+| `RETAIL_S3_URI` | unset | Default upload target for `export-raw` when `--s3-uri` is omitted |
+| `RETAIL_BQ_PROJECT` / `RETAIL_BQ_DATASET` | required / `retail_analytics` | dbt BigQuery target + `load_bigquery.sh` |
+| `RETAIL_BQ_KEYFILE` / `RETAIL_BQ_LOCATION` | required / `US` | BigQuery service-account keyfile and dataset location |
+| `RETAIL_SNOWFLAKE_ACCOUNT` / `_USER` / `_PASSWORD` / `_ROLE` | required | dbt Snowflake target credentials |
+| `RETAIL_SNOWFLAKE_DATABASE` / `_WAREHOUSE` / `_SCHEMA` | required / required / `PUBLIC` | Snowflake target database, warehouse and default schema (`.env.example` shows `RETAIL` / `RETAIL_WH`) |
 | `AIRFLOW_SECRET_KEY` | `change-me-in-production` | Docker Compose webserver |
 | `_AIRFLOW_WWW_USER_USERNAME` / `_AIRFLOW_WWW_USER_PASSWORD` | `admin` / `admin` | Docker Compose init user |
 
@@ -178,6 +196,12 @@ upstream test fails. The Airflow `dbt_build` task fails and retries automaticall
 - **Failure alert testing:** trigger a failed DAG run with `RETAIL_ALERT_WEBHOOK_URL` set to a
   Slack webhook (or configure SMTP variables) in `.env`; with no alert variables the callback
   silently does nothing. Alerts are sent only after a task's retries are exhausted.
+- **Cloud handoff:** the cloud path is a manual handoff rather than a continuous sync:
+  after new local snapshots are loaded, run `retail-pipeline export-raw --s3-uri ...`, load
+  the Parquet files with `cloud/load_bigquery.sh` or the Snowflake `COPY INTO` statements, and
+  run `DBT_TARGET=bigquery|snowflake retail-pipeline dbt build`. Cloud adapters (`dbt-bigquery`,
+  `dbt-snowflake`) and boto3 are optional extras; the default local install and CI never need
+  cloud credentials.
 - **Airflow timezone:** Compose sets `Europe/Istanbul`; the DAG's logical date (`ds`) can differ
   from the UTC calendar date around midnight. Pass explicit dates for deterministic local runs.
 - **Resetting local state:** `make clean` removes raw partitions, the DuckDB file, dbt artifacts

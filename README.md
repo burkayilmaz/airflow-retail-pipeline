@@ -55,8 +55,9 @@ Detailed flow, schema and failure-handling notes: [`docs/architecture.md`](docs/
 | Orchestration | Apache Airflow 2.10 | Daily DAG with retries, task isolation and XCom summaries |
 | Alerting | Slack webhook / SMTP email | `on_failure_callback` sends task failure summaries; no-op when unset |
 | Dashboard | Streamlit | Read-only interactive dashboard over the marts and SCD Type 2 price history |
+| Cloud profile (optional) | S3 + BigQuery / Snowflake | Parquet export (+ S3 upload) and env-driven dbt targets on the same models |
 | Metadata DB | PostgreSQL 16 (Docker) | Airflow metadata database |
-| Quality | pytest, Streamlit AppTest, dbt data tests, Ruff | 46 pytest tests, 49 dbt tests (43 generic + 6 singular), Ruff lint |
+| Quality | pytest, Streamlit AppTest, dbt data tests, Ruff | 60 pytest tests, 49 dbt tests (43 generic + 6 singular), Ruff lint |
 | CI | GitHub Actions | Lint + full test suite on Python 3.11 and 3.12 |
 
 **Data source:** [`dummyjson.com`](https://dummyjson.com) — free public demo API (no API key).
@@ -238,10 +239,62 @@ profile mounts the `retail_data` volume read-only at `/data` and serves on port 
 *Screenshots from a local demo run: 194 products across two snapshot days with five product
 changes (price, discount and stock) to exercise the SCD2 history.*
 
+## Cloud profile (S3 + BigQuery / Snowflake)
+
+The same dbt models can run against BigQuery or Snowflake. DuckDB stays the zero-config
+default; cloud adapters are optional extras:
+
+```bash
+.venv/bin/python -m pip install -e ".[cloud,bigquery]"    # S3 upload + BigQuery adapter
+.venv/bin/python -m pip install -e ".[cloud,snowflake]"   # S3 upload + Snowflake adapter
+# uv-managed venv: uv pip install --python .venv/bin/python -e ".[cloud,bigquery]"
+```
+
+1. **Export raw snapshots to Parquet** from the local DuckDB `raw` schema, optionally uploading
+   to S3:
+
+   ```bash
+   retail-pipeline export-raw                              # data/export/raw/*.parquet
+   retail-pipeline export-raw --s3-uri s3://my-bucket/retail
+   # or: make export-raw S3_URI=s3://my-bucket/retail
+   ```
+
+2. **Load the three raw tables into the cloud warehouse's `raw` schema** (same columns as
+   `raw.products_snapshots`, `raw.carts_snapshots`, `raw.cart_items_snapshots`):
+   - **BigQuery:** with `bq` authenticated and `RETAIL_BQ_PROJECT` set:
+     ```bash
+     ./cloud/load_bigquery.sh data/export
+     ```
+     Creates the `raw`, `staging`, `marts`, `snapshots` and target datasets, then loads Parquet
+     with `bq load --autodetect --replace`.
+   - **Snowflake:** replace the `<bucket>` / `<storage_integration>` placeholders in
+     `cloud/snowflake_bootstrap.sql` and run it once in a worksheet; it creates the `RETAIL`
+     database, schemas (`RAW`, `STAGING`, `MARTS`, `SNAPSHOTS`), S3 stage and raw tables, then
+     loads them with `COPY INTO ... MATCH_BY_COLUMN_NAME`. Repeat the `COPY INTO` statements
+     after each export.
+
+3. **Build the same models against the cloud target:**
+
+   ```bash
+   DBT_TARGET=bigquery  .venv/bin/retail-pipeline dbt build
+   DBT_TARGET=snowflake .venv/bin/retail-pipeline dbt build
+   ```
+
+   Required environment variables are listed in `.env.example` and `docs/architecture.md`:
+   `RETAIL_BQ_PROJECT`, `RETAIL_BQ_DATASET`, `RETAIL_BQ_KEYFILE`, `RETAIL_BQ_LOCATION` for
+   BigQuery; `RETAIL_SNOWFLAKE_ACCOUNT`, `RETAIL_SNOWFLAKE_USER`, `RETAIL_SNOWFLAKE_PASSWORD`,
+   `RETAIL_SNOWFLAKE_ROLE`, `RETAIL_SNOWFLAKE_DATABASE`, `RETAIL_SNOWFLAKE_WAREHOUSE` and
+   `RETAIL_SNOWFLAKE_SCHEMA` for Snowflake. `dbt/retail_analytics/profiles.yml` declares all
+   three targets (`dev`, `bigquery`, `snowflake`), and the custom schema macro keeps the
+   `staging` / `marts` / `snapshots` names identical across warehouses.
+
+> The Parquet export and S3 upload are covered by offline tests. Live BigQuery/Snowflake
+> runs require your own project/account credentials and are not part of CI.
+
 ## Testing
 
 ```bash
-make test                           # 46 pytest tests (dbt, dashboard and alerting tests)
+make test                           # 60 pytest tests (dbt, dashboard, alerting, cloud export)
 make lint                           # Ruff
 ```
 
@@ -266,6 +319,9 @@ What is covered:
   missing context and long-error truncation), Slack webhook payload/HTTP error handling, SMTP
   STARTTLS/login/message delivery, and failure isolation (callback never raises, one broken
   channel does not block the other, no-op when unconfigured).
+- **Cloud export:** Parquet export round-trips raw tables from a fixture warehouse, S3 URI
+  parsing/upload/failure/missing-boto3 errors, `export-raw` CLI output and `RETAIL_S3_URI` env
+  handling, and `profiles.yml` declares the `dev`, `bigquery` and `snowflake` targets.
 - **dbt data tests (49 total):** 43 generic schema tests (`unique`, `not_null`,
   `accepted_values`) plus 6 singular tests: cart-line grain uniqueness, category revenue
   reconciliation with the fact table, discounted totals never exceeding gross totals,
@@ -283,21 +339,26 @@ and pull request.
 │   └── retail_pipeline.py          # Airflow DAG (extract -> load -> dbt build)
 ├── dashboard/
 │   └── app.py                      # Streamlit dashboard (overview, categories, products, SCD2)
+├── cloud/
+│   ├── load_bigquery.sh            # bq load helper for the BigQuery target
+│   └── snowflake_bootstrap.sql     # Snowflake stage, raw tables and COPY INTO
 ├── dbt/retail_analytics/
 │   ├── macros/generate_schema_name.sql
+│   ├── profiles.yml                # dev (DuckDB) + bigquery/snowflake targets
 │   ├── models/staging/             # stg_* views + sources.yml + schema tests
 │   ├── models/marts/               # dim/fct/mart tables incl. dim_products_scd + tests
 │   ├── snapshots/products_snapshot.sql  # SCD Type 2 dbt snapshot (check strategy)
 │   └── tests/                      # singular dbt reconciliation & SCD2 invariant tests
 ├── src/retail_pipeline/
 │   ├── config.py                   # env-driven settings
+│   ├── cloud_export.py             # raw Parquet export + optional S3 upload
 │   ├── dashboard_data.py           # read-only DuckDB queries behind the dashboard
 │   ├── extract.py                  # DummyJSON extractor with retries + atomic snapshot writes
 │   ├── load.py                     # DuckDB loader (transactional, idempotent per date)
 │   ├── notifications.py            # Slack webhook / SMTP email on_failure_callback
 │   ├── pipeline.py                 # shared runner used by CLI and Airflow
 │   └── cli.py                      # `retail-pipeline` command
-├── tests/                          # pytest unit, dbt integration, dashboard and alerting tests
+├── tests/                          # pytest unit, dbt, dashboard, alerting and cloud export tests
 ├── .streamlit/config.toml          # dashboard theme and minimal toolbar
 ├── Dockerfile                      # Airflow image with project dependencies
 ├── Dockerfile.dashboard            # Streamlit dashboard image (Compose `dashboard` profile)
@@ -333,12 +394,17 @@ and pull request.
 - **Failure alerts as a non-raising callback:** `notify_failure` reads `RETAIL_ALERT_*` env
   vars at call time, fans out to a Slack webhook and/or SMTP email, and swallows delivery
   errors with a warning so Airflow still records the original task failure.
+- **Optional cloud path, same models:** cloud adapters are extras (`.[bigquery]`,
+  `.[snowflake]`), raw tables are handed off as Parquet (+ optional S3 upload), and
+  `profiles.yml` keeps `dev`/`bigquery`/`snowflake` targets side by side. Default installs and
+  CI stay DuckDB-only, so the local reproducible workflow remains zero-config.
 - **Local-first, free stack:** DuckDB + Dockerized Airflow + public API means zero cloud cost
   and one-command reproducibility for reviewers.
 
 ## Next steps
 
-- Add a cloud profile (S3 + BigQuery/Snowflake) behind the same dbt models.
+- Add a cloud compile CI job (with sandbox credentials) for the BigQuery and Snowflake targets.
+- Add dbt source freshness checks and an Airflow SLA-miss callback on top of failure alerts.
 
 ## License
 
