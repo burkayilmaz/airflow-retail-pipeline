@@ -1,4 +1,4 @@
-.PHONY: help setup test lint run extract load dbt up down trigger logs clean
+.PHONY: help setup test lint run extract load dbt dashboard up down trigger logs clean
 
 PYTHON ?= .venv/bin/python
 PIPELINE ?= .venv/bin/retail-pipeline
@@ -6,13 +6,14 @@ DATE ?=
 
 help:
 	@echo "Targets:"
-	@echo "  setup    Create .venv and install project + dev dependencies"
-	@echo "  test     Run unit and dbt integration tests"
+	@echo "  setup    Create .venv and install project + dev + dashboard dependencies"
+	@echo "  test     Run unit, dbt integration and dashboard tests"
 	@echo "  lint     Run Ruff"
 	@echo "  run      Run extract -> load -> dbt build (DATE=YYYY-MM-DD optional)"
 	@echo "  extract  Only extract raw snapshot"
 	@echo "  load     Only load raw snapshot into DuckDB"
 	@echo "  dbt      Run dbt build only"
+	@echo "  dashboard  Run the Streamlit dashboard (http://localhost:8501)"
 	@echo "  up       Start local Airflow stack (docker compose up -d --build)"
 	@echo "  down     Stop local Airflow stack"
 	@echo "  trigger  Unpause and trigger the Airflow DAG"
@@ -22,7 +23,7 @@ help:
 setup:
 	python3 -m venv .venv
 	$(PYTHON) -m pip install --upgrade pip
-	$(PYTHON) -m pip install -e ".[dev]"
+	$(PYTHON) -m pip install -e ".[dev,dashboard]"
 
 test:
 	.venv/bin/pytest
@@ -41,6 +42,9 @@ load:
 
 dbt:
 	$(PIPELINE) dbt build
+
+dashboard:
+	$(PYTHON) -m streamlit run dashboard/app.py
 
 up:
 	docker compose up -d --build
