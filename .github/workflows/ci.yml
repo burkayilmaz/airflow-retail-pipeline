@@ -37,5 +37,5 @@ jobs:
       - name: Lint with Ruff
         run: ruff check .
 
-      - name: Run unit, dbt integration and dashboard tests
+      - name: Run full pytest suite
         run: pytest -q

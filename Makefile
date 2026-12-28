@@ -1,4 +1,4 @@
-.PHONY: help setup test lint run extract load dbt dashboard up up-all dashboard-up down trigger logs clean
+.PHONY: help setup test lint run extract load dbt dashboard export-raw up up-all dashboard-up down trigger logs clean
 
 PYTHON ?= .venv/bin/python
 PIPELINE ?= .venv/bin/retail-pipeline
@@ -14,6 +14,7 @@ help:
 	@echo "  load     Only load raw snapshot into DuckDB"
 	@echo "  dbt      Run dbt build only"
 	@echo "  dashboard  Run the Streamlit dashboard (http://localhost:8501)"
+	@echo "  export-raw  Export raw tables to Parquet (OUTPUT_DIR=..., S3_URI=s3://...)"
 	@echo "  up       Start local Airflow stack (docker compose up -d --build)"
 	@echo "  up-all   Start Airflow stack + Streamlit dashboard (dashboard profile)"
 	@echo "  dashboard-up  Start only the dashboard container against the Airflow volume"
@@ -48,6 +49,9 @@ dbt:
 dashboard:
 	$(PYTHON) -m streamlit run dashboard/app.py
 
+export-raw:
+	$(PIPELINE) export-raw $(if $(OUTPUT_DIR),--output-dir $(OUTPUT_DIR),) $(if $(S3_URI),--s3-uri $(S3_URI),)
+
 up:
 	docker compose up -d --build
 
@@ -68,5 +72,5 @@ logs:
 	docker compose logs -f airflow-scheduler
 
 clean:
-	rm -rf data/raw data/warehouse data/dbt dbt/retail_analytics/target dbt/retail_analytics/logs
+	rm -rf data/raw data/warehouse data/dbt data/export dbt/retail_analytics/target dbt/retail_analytics/logs
 	rm -rf .pytest_cache .ruff_cache
