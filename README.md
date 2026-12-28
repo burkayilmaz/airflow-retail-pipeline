@@ -5,11 +5,13 @@
 ![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-2.10-017CEE?logo=apacheairflow&logoColor=white)
 ![dbt](https://img.shields.io/badge/dbt-1.x-FF694B?logo=dbt&logoColor=white)
 ![DuckDB](https://img.shields.io/badge/DuckDB-1.x-FFF000?logo=duckdb&logoColor=black)
+![Streamlit](https://img.shields.io/badge/Streamlit-1.x-FF4B4B?logo=streamlit&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
 End-to-end retail analytics pipeline that ingests a public product & cart API into dated
-raw JSON snapshots, loads them into a DuckDB warehouse, transforms them with dbt and runs
-daily on Apache Airflow — fully reproducible with free, local tools.
+raw JSON snapshots, loads them into a DuckDB warehouse, transforms them with dbt, runs
+daily on Apache Airflow and serves the marts through an interactive Streamlit dashboard —
+fully reproducible with free, local tools.
 
 ## Why this project
 
@@ -33,6 +35,8 @@ flowchart LR
     DB --> STG["dbt staging views<br/>latest snapshot per entity"]
     STG --> MARTS["dbt marts<br/>dimensions, facts, aggregates"]
     STG --> SNAP["dbt snapshot<br/>products_snapshot"] --> SCD["marts.dim_products_scd<br/>SCD Type 2 history"]
+    MARTS --> DASH["Streamlit dashboard<br/>KPIs · categories · products · SCD2"]
+    SCD --> DASH
     subgraph AIRFLOW["Apache Airflow · daily DAG"]
         E["extract_snapshot"] --> L["load_duckdb"] --> T["dbt_build"]
     end
@@ -49,8 +53,9 @@ Detailed flow, schema and failure-handling notes: [`docs/architecture.md`](docs/
 | Storage | Local JSON lake + DuckDB | Dated raw partitions + columnar analytical warehouse (zero external services) |
 | Transformation | dbt (`dbt-duckdb`) | Staging views and tested mart tables (dims, facts, aggregates) |
 | Orchestration | Apache Airflow 2.10 | Daily DAG with retries, task isolation and XCom summaries |
+| Dashboard | Streamlit | Read-only interactive dashboard over the marts and SCD Type 2 price history |
 | Metadata DB | PostgreSQL 16 (Docker) | Airflow metadata database |
-| Quality | pytest, dbt data tests, Ruff | 24 pytest tests, 49 dbt tests (43 generic + 6 singular), Ruff lint |
+| Quality | pytest, Streamlit AppTest, dbt data tests, Ruff | 34 pytest tests, 49 dbt tests (43 generic + 6 singular), Ruff lint |
 | CI | GitHub Actions | Lint + full test suite on Python 3.11 and 3.12 |
 
 **Data source:** [`dummyjson.com`](https://dummyjson.com) — free public demo API (no API key).
@@ -129,10 +134,11 @@ Inventory health split: **153 Healthy**, **37 Low Stock** (< 20 units), **4 Out 
 Requirements: Python 3.11+.
 
 ```bash
-make setup                          # create .venv, install package + dev deps
+make setup                          # create .venv, install package + dev/dashboard deps
 .venv/bin/retail-pipeline run       # extract -> load -> dbt build for today (UTC)
 # or for a specific date:
 .venv/bin/retail-pipeline run --date 2026-12-23
+make dashboard                      # Streamlit UI at http://localhost:8501
 ```
 
 Inspect the result:
@@ -174,10 +180,41 @@ The DAG runs daily (`@daily`), has `catchup=False`, `max_active_runs=1` and 2 re
 with a 2-minute delay. The warehouse file lives in the `retail_data` Docker volume and is shared
 by scheduler tasks.
 
+## Dashboard
+
+![Retail analytics dashboard overview](docs/dashboard_overview.png)
+
+The Streamlit app reads the DuckDB warehouse **read-only** and turns the marts into four tabs:
+
+- **Overview** — net/gross revenue, discounts, units sold, average basket, net revenue by
+  category, inventory health and basket-size bands.
+- **Categories** — the full `mart_category_performance` table plus a category drill-down with
+  its top products.
+- **Products** — searchable/filterable product explorer over `mart_product_performance`
+  (category, stock status, title/brand search, revenue ranks).
+- **Price history (SCD2)** — version timeline, list vs. net price chart and version table for
+  `dim_products_scd`, plus a cross-product change log with before/after price, discount and
+  stock for every version created by the dbt snapshot.
+
+```bash
+make dashboard
+# or: .venv/bin/streamlit run dashboard/app.py
+# custom warehouse: RETAIL_WAREHOUSE_PATH=/path/to/retail.duckdb make dashboard
+```
+
+The app opens its own short-lived read-only DuckDB connection per query, so it can stay open
+while Airflow/dbt writes the next snapshot; cached results are keyed on the warehouse file's
+mtime, and the sidebar has a **Refresh data** button.
+
+![SCD Type 2 price history tab](docs/dashboard_price_history.png)
+
+*Screenshots from a local demo run: 194 products across two snapshot days with five product
+changes (price, discount and stock) to exercise the SCD2 history.*
+
 ## Testing
 
 ```bash
-make test                           # 24 pytest tests (incl. offline dbt integration tests)
+make test                           # 34 pytest tests (incl. dbt integration + dashboard tests)
 make lint                           # Ruff
 ```
 
@@ -194,6 +231,10 @@ What is covered:
   versions with closed, contiguous validity periods, an unchanged product keeps one row,
   re-running `dbt build` creates no extra versions, and a price/stock history query returns
   both versions.
+- **Dashboard:** query helpers are tested against a two-day fixture warehouse with an SCD2
+  price/stock change (overview KPIs, category/product filters, inventory health, basket
+  bands, version history, change log, missing/empty warehouse errors) and two Streamlit
+  `AppTest` smoke tests render the full app and the missing-warehouse state.
 - **dbt data tests (49 total):** 43 generic schema tests (`unique`, `not_null`,
   `accepted_values`) plus 6 singular tests: cart-line grain uniqueness, category revenue
   reconciliation with the fact table, discounted totals never exceeding gross totals,
@@ -209,6 +250,8 @@ and pull request.
 .
 ├── dags/
 │   └── retail_pipeline.py          # Airflow DAG (extract -> load -> dbt build)
+├── dashboard/
+│   └── app.py                      # Streamlit dashboard (overview, categories, products, SCD2)
 ├── dbt/retail_analytics/
 │   ├── macros/generate_schema_name.sql
 │   ├── models/staging/             # stg_* views + sources.yml + schema tests
@@ -217,15 +260,20 @@ and pull request.
 │   └── tests/                      # singular dbt reconciliation & SCD2 invariant tests
 ├── src/retail_pipeline/
 │   ├── config.py                   # env-driven settings
+│   ├── dashboard_data.py           # read-only DuckDB queries behind the dashboard
 │   ├── extract.py                  # DummyJSON extractor with retries + atomic snapshot writes
 │   ├── load.py                     # DuckDB loader (transactional, idempotent per date)
 │   ├── pipeline.py                 # shared runner used by CLI and Airflow
 │   └── cli.py                      # `retail-pipeline` command
-├── tests/                          # pytest unit + offline dbt integration tests
+├── tests/                          # pytest unit, dbt integration and dashboard/AppTest tests
+├── .streamlit/config.toml          # dashboard theme and minimal toolbar
 ├── Dockerfile                      # Airflow image with project dependencies
 ├── docker-compose.yml              # Postgres + Airflow init/scheduler/webserver
-├── Makefile                        # setup / run / test / up / trigger shortcuts
-└── docs/architecture.md            # design notes, schema and failure handling
+├── Makefile                        # setup / run / test / dashboard / up / trigger shortcuts
+└── docs/
+    ├── architecture.md             # design notes, schema and failure handling
+    ├── dashboard_overview.png      # dashboard screenshot (Overview tab)
+    └── dashboard_price_history.png # dashboard screenshot (Price history tab)
 ```
 
 ## Design decisions
@@ -245,14 +293,18 @@ and pull request.
 - **Fail loudly on bad payloads:** the extractor validates HTTP status, JSON shape, list key,
   non-empty records and presence of `id` *before* writing anything, so a partial run never
   produces a half-valid partition.
+- **Read-only dashboard on the same marts:** the Streamlit app opens short-lived read-only
+  DuckDB connections and never writes to the warehouse. Its SQL lives in `dashboard_data.py`
+  so it is unit-tested against a two-day SCD2 fixture and smoke-tested with Streamlit's
+  `AppTest`.
 - **Local-first, free stack:** DuckDB + Dockerized Airflow + public API means zero cloud cost
   and one-command reproducibility for reviewers.
 
 ## Next steps
 
-- Add a lightweight Streamlit dashboard on top of the marts (including SCD2 price history).
 - Add a cloud profile (S3 + BigQuery/Snowflake) behind the same dbt models.
 - Send failure notifications (Slack/email) from Airflow on-call callbacks.
+- Add an optional Docker Compose profile so the dashboard can serve the Airflow volume directly.
 
 ## License
 

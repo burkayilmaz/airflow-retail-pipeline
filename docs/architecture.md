@@ -40,6 +40,15 @@
    - Each Python task returns a small summary dict (record/row counts) stored in XCom for
      observability in the Airflow UI.
 
+5. **Serve** (`dashboard/app.py` + `retail_pipeline.dashboard_data`)
+   - Streamlit app with four tabs: Overview, Categories, Products and Price history (SCD2).
+   - Every query opens a short-lived **read-only** DuckDB connection (`connect_read_only`), so
+     the dashboard can stay open while Airflow/dbt writes the next snapshot; `dashboard_data`
+     raises a user-facing `DashboardDataError` when the warehouse is missing or empty.
+   - Streamlit caches query results keyed by warehouse path + file mtime, so new pipeline runs
+     show up on reload (or via the sidebar **Refresh data** button).
+   - Reads `RETAIL_WAREHOUSE_PATH` (default `<data_dir>/warehouse/retail.duckdb`).
+
 ## Warehouse schemas
 
 ### `raw` (loader-owned)
@@ -126,7 +135,7 @@ upstream test fails. The Airflow `dbt_build` task fails and retries automaticall
 | Variable | Default | Used by |
 |---|---|---|
 | `RETAIL_DATA_DIR` | `./data` | extractor, loader, dbt runner |
-| `RETAIL_WAREHOUSE_PATH` | `<data_dir>/warehouse/retail.duckdb` | loader, dbt profile |
+| `RETAIL_WAREHOUSE_PATH` | `<data_dir>/warehouse/retail.duckdb` | loader, dbt profile, dashboard |
 | `RETAIL_API_BASE_URL` | `https://dummyjson.com` | extractor |
 | `RETAIL_REQUEST_TIMEOUT` | `30` | extractor |
 | `RETAIL_DBT_PROJECT_DIR` | `<repo>/dbt/retail_analytics` | dbt runner |
@@ -144,7 +153,12 @@ upstream test fails. The Airflow `dbt_build` task fails and retries automaticall
   already-observed SCD periods.
 - **SCD2 history query:** `select valid_from, valid_to, price, stock, stock_status from
   marts.dim_products_scd where product_id = 1 order by version_number;` shows every version
-  with `valid_to` null on the current row.
+  with `valid_to` null on the current row. The dashboard's **Price history (SCD2)** tab renders
+  the same history as a price timeline, a version table and a before/after change log.
+- **Dashboard read-only access:** connection strings are opened read-only per query and
+  short-lived, so DuckDB's single-writer lock is never held by the Streamlit process. Run
+  `make dashboard` after at least one `make run` (or point `RETAIL_WAREHOUSE_PATH` at another
+  completed warehouse file).
 - **Airflow timezone:** Compose sets `Europe/Istanbul`; the DAG's logical date (`ds`) can differ
   from the UTC calendar date around midnight. Pass explicit dates for deterministic local runs.
 - **Resetting local state:** `make clean` removes raw partitions, the DuckDB file, dbt artifacts
