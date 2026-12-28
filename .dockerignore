@@ -1,12 +1,14 @@
 .git/
 .gitignore
+.github/
 .venv/
 venv/
 data/
 logs/
-dbt/**/target/
-dbt/**/logs/
-dbt/**/dbt_packages/
+docs/
+tests/
+dags/
+dbt/
 **/__pycache__/
 **/*.pyc
 .pytest_cache/

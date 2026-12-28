@@ -1,4 +1,4 @@
-.PHONY: help setup test lint run extract load dbt dashboard up down trigger logs clean
+.PHONY: help setup test lint run extract load dbt dashboard up up-all dashboard-up down trigger logs clean
 
 PYTHON ?= .venv/bin/python
 PIPELINE ?= .venv/bin/retail-pipeline
@@ -15,7 +15,9 @@ help:
 	@echo "  dbt      Run dbt build only"
 	@echo "  dashboard  Run the Streamlit dashboard (http://localhost:8501)"
 	@echo "  up       Start local Airflow stack (docker compose up -d --build)"
-	@echo "  down     Stop local Airflow stack"
+	@echo "  up-all   Start Airflow stack + Streamlit dashboard (dashboard profile)"
+	@echo "  dashboard-up  Start only the dashboard container against the Airflow volume"
+	@echo "  down     Stop local Airflow stack and dashboard"
 	@echo "  trigger  Unpause and trigger the Airflow DAG"
 	@echo "  logs     Follow scheduler logs"
 	@echo "  clean    Remove local data, caches and dbt artifacts"
@@ -49,8 +51,14 @@ dashboard:
 up:
 	docker compose up -d --build
 
+up-all:
+	docker compose --profile dashboard up -d --build
+
+dashboard-up:
+	docker compose --profile dashboard up -d --build dashboard
+
 down:
-	docker compose down
+	docker compose --profile dashboard down
 
 trigger:
 	docker compose exec airflow-scheduler airflow dags unpause retail_analytics_pipeline

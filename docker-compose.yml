@@ -15,6 +15,14 @@ x-airflow-common: &airflow-common
     RETAIL_WAREHOUSE_PATH: /opt/airflow/data/warehouse/retail.duckdb
     RETAIL_DBT_PROJECT_DIR: /opt/airflow/dbt/retail_analytics
     DBT_PROFILES_DIR: /opt/airflow/dbt/retail_analytics
+    RETAIL_ALERT_WEBHOOK_URL: ${RETAIL_ALERT_WEBHOOK_URL:-}
+    RETAIL_ALERT_EMAIL_TO: ${RETAIL_ALERT_EMAIL_TO:-}
+    RETAIL_ALERT_EMAIL_FROM: ${RETAIL_ALERT_EMAIL_FROM:-}
+    RETAIL_ALERT_SMTP_HOST: ${RETAIL_ALERT_SMTP_HOST:-}
+    RETAIL_ALERT_SMTP_PORT: ${RETAIL_ALERT_SMTP_PORT:-587}
+    RETAIL_ALERT_SMTP_USER: ${RETAIL_ALERT_SMTP_USER:-}
+    RETAIL_ALERT_SMTP_PASSWORD: ${RETAIL_ALERT_SMTP_PASSWORD:-}
+    RETAIL_ALERT_SMTP_STARTTLS: ${RETAIL_ALERT_SMTP_STARTTLS:-true}
   volumes:
     - ./dags:/opt/airflow/dags:ro
     - ./src:/opt/airflow/src:ro
@@ -84,6 +92,20 @@ services:
         condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
+
+  dashboard:
+    profiles: ["dashboard"]
+    build:
+      context: .
+      dockerfile: Dockerfile.dashboard
+    image: retail-dashboard:local
+    environment:
+      RETAIL_WAREHOUSE_PATH: /data/warehouse/retail.duckdb
+    volumes:
+      - retail_data:/data:ro
+    ports:
+      - "8501:8501"
+    restart: unless-stopped
 
 volumes:
   postgres_data:
