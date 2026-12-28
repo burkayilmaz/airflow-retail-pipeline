@@ -5,8 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 from collections.abc import Sequence
+from pathlib import Path
 
+from retail_pipeline.cloud_export import export_raw_parquet, upload_export_to_s3
 from retail_pipeline.config import get_settings
 from retail_pipeline.extract import extract_snapshot
 from retail_pipeline.load import load_snapshot
@@ -33,6 +36,19 @@ def build_parser() -> argparse.ArgumentParser:
     dbt_parser = subparsers.add_parser("dbt", help="Run a dbt command (default: build)")
     dbt_parser.add_argument("dbt_command", nargs="?", default="build")
     dbt_parser.add_argument("extra", nargs=argparse.REMAINDER)
+
+    export_parser = subparsers.add_parser(
+        "export-raw",
+        help="Export raw snapshot tables to Parquet and optionally upload them to S3",
+    )
+    export_parser.add_argument(
+        "--output-dir",
+        help="Directory for Parquet export (default: <data_dir>/export)",
+    )
+    export_parser.add_argument(
+        "--s3-uri",
+        help="Upload exported files to s3://bucket/prefix (or set RETAIL_S3_URI)",
+    )
 
     return parser
 
@@ -84,6 +100,26 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "dbt":
         run_dbt(args.dbt_command, settings=settings, extra_args=args.extra)
+        return 0
+
+    if args.command == "export-raw":
+        output_dir = Path(args.output_dir).expanduser().resolve() if args.output_dir else None
+        export = export_raw_parquet(settings=settings, output_dir=output_dir)
+        s3_uri = args.s3_uri or os.getenv("RETAIL_S3_URI")
+        uploaded: list[str] = []
+        if s3_uri:
+            uploaded = upload_export_to_s3(export, s3_uri)
+        print(
+            json.dumps(
+                {
+                    "output_dir": str(export.output_dir),
+                    "files": {table: str(path) for table, path in export.files.items()},
+                    "row_counts": export.row_counts,
+                    "uploaded": uploaded,
+                },
+                indent=2,
+            )
+        )
         return 0
 
     return 1

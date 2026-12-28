@@ -6,3 +6,25 @@ retail_analytics:
       path: "{{ env_var('RETAIL_WAREHOUSE_PATH', '../../data/warehouse/retail.duckdb') }}"
       schema: main
       threads: 4
+
+    # Optional cloud targets: install the matching adapter extra (`.[bigquery]` or
+    # `.[snowflake]`) and provide the RETAIL_BQ_* / RETAIL_SNOWFLAKE_* environment variables.
+    bigquery:
+      type: bigquery
+      method: service-account
+      project: "{{ env_var('RETAIL_BQ_PROJECT') }}"
+      dataset: "{{ env_var('RETAIL_BQ_DATASET', 'retail_analytics') }}"
+      keyfile: "{{ env_var('RETAIL_BQ_KEYFILE') }}"
+      location: "{{ env_var('RETAIL_BQ_LOCATION', 'US') }}"
+      threads: 4
+
+    snowflake:
+      type: snowflake
+      account: "{{ env_var('RETAIL_SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('RETAIL_SNOWFLAKE_USER') }}"
+      password: "{{ env_var('RETAIL_SNOWFLAKE_PASSWORD') }}"
+      role: "{{ env_var('RETAIL_SNOWFLAKE_ROLE') }}"
+      database: "{{ env_var('RETAIL_SNOWFLAKE_DATABASE') }}"
+      warehouse: "{{ env_var('RETAIL_SNOWFLAKE_WAREHOUSE') }}"
+      schema: "{{ env_var('RETAIL_SNOWFLAKE_SCHEMA', 'PUBLIC') }}"
+      threads: 4
